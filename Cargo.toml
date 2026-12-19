@@ -1,6 +1,6 @@
 [package]
 name = "Chronos"
-version = "0.1.9"
+version = "0.2.0"
 authors = ["C"]
 edition = "2024"
 
