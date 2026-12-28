@@ -48,7 +48,7 @@ impl LogWindow {
                 if ui.button("ログフォルダを開く").clicked() {
                     Self::open_log_file();
                 }
-                if ui.button("クリア").clicked() {
+                if ui.button("ログを消去").clicked() {
                     if let Ok(mut entries) = global_memory_logger().entries().lock() {
                         entries.clear();
                     }
@@ -59,7 +59,7 @@ impl LogWindow {
         ui.separator();
 
         TableBuilder::new(ui)
-            .striped(true)
+            .striped(false)
             .resizable(true)
             .stick_to_bottom(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -97,7 +97,7 @@ impl LogWindow {
                         let color = match entry.level {
                             log::Level::Error => Color32::LIGHT_RED,
                             log::Level::Warn => Color32::GOLD,
-                            log::Level::Info => Color32::LIGHT_BLUE,
+                            log::Level::Info => Color32::from_gray(220),
                             _ => Color32::GRAY,
                         };
 
