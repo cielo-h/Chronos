@@ -36,6 +36,7 @@ pub struct App {
     panel_h: f32,
     /// このフレームの描画前に、メニューが開いていたか
     popup_was_open: bool,
+    title_bar_refreshed: bool,
 }
 
 impl App {
@@ -110,6 +111,7 @@ impl App {
             cursors,
             panel_h: 0.0,
             popup_was_open: false,
+            title_bar_refreshed: false,
         };
 
         if let Some(initial_file) = initial_file {
@@ -887,6 +889,15 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut Frame) {
+        if !self.title_bar_refreshed
+            && ui.ctx().cumulative_frame_nr() > 1
+            && ui.input(|i| i.viewport().focused == Some(true))
+        {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+            self.title_bar_refreshed = true;
+        }
+
         self.update_config(ui);
 
         self.handle_ipc(ui);
