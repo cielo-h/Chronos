@@ -1,5 +1,6 @@
 //! Prepare growing-MKV seeks without blocking the player or its render context.
 use super::indexed_mkv::IndexedMkv;
+use super::player_state::send;
 use libmpv2::Mpv;
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -82,12 +83,17 @@ impl RecordingSeek {
                 let mut dispatch = |command: &str, args: &[&str]| {
                     // Opening or closing a file invalidates work even if it is
                     // already being prepared. The lock covers only dispatch.
+                    // Send without waiting: the UI thread takes this lock too.
+                    let args: Vec<_> = std::iter::once(command).chain(args.iter().copied()).collect();
                     let state = shared.lock().unwrap();
-                    state.serial == job.serial && mpv.command(command, args).is_ok()
+                    state.serial == job.serial && send(&mpv, &args)
                 };
                 if !indexed.load_for_seek(&mpv, &job.path, job.target, &mut dispatch) {
                     dispatch("seek", &[&job.target.to_string(), job.flags]);
                 }
+                // Wait outside the lock until mpv has taken the command, so that
+                // the target stays pending while further relative steps arrive.
+                let _ = mpv.get_property::<bool>("pause");
                 let changed = indexed.take_source_changed();
                 let mut state = shared.lock().unwrap();
                 if state.generation == generation {

@@ -1,3 +1,4 @@
+use super::player_state::{PlayerState, send};
 use super::recording_duration::RecordingDuration;
 use super::recording_seek::{RecordingSeek, Seek};
 use crate::config::AppConfig;
@@ -60,6 +61,7 @@ pub enum MpvCommand {
 pub struct MpvManager {
     pub render_ctx: GpuRenderContext,
     pub mpv: Arc<Mpv>,
+    state: PlayerState,
 
     cmd_tx: Sender<MpvCommand>,
     cmd_rx: Receiver<MpvCommand>,
@@ -106,14 +108,17 @@ impl MpvManager {
         )
         .expect("gpu render context created failed");
 
-        mpv.set_property("volume", Self::ui_to_mpv_vol(config.volume))
-            .ok();
+        let volume = Self::ui_to_mpv_vol(config.volume);
+        mpv.set_property("volume", volume).ok();
+        let state = PlayerState::watch(&mpv, volume)
+            .map_err(|e| ManagerError::MpvInit(e.to_string()))?;
 
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let recording_seek = RecordingSeek::new(Arc::clone(&mpv));
 
         Ok(Self {
             mpv,
+            state,
             render_ctx,
             cmd_tx,
             cmd_rx,
@@ -145,12 +150,14 @@ impl MpvManager {
         }
         self.recording_seek.reset();
 
-        let at_eof = self
-            .mpv
-            .get_property::<bool>("eof_reached")
-            .unwrap_or(false);
+        let at_eof = {
+            let mut state = self.state.lock();
+            state.time_pos = 0.0;
+            state.duration = 0.0;
+            std::mem::take(&mut state.eof_reached)
+        };
         if at_eof {
-            self.mpv.set_property("pause", false).ok();
+            send(&self.mpv, &["set", "pause", "no"]);
         }
 
         self.recording = None;
@@ -160,10 +167,8 @@ impl MpvManager {
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("mkv"))
             && !path.contains("://");
-        let loaded = self
-            .mpv
-            .command("loadfile", &[path, "replace", "0", "start=0"]);
-        if loaded.is_ok() && local_mkv {
+        let sent = send(&self.mpv, &["loadfile", path, "replace", "0", "start=0"]);
+        if sent && local_mkv {
             self.recording = Some(RecordingDuration::watch(path.into()));
         }
     }
@@ -172,24 +177,23 @@ impl MpvManager {
         self.recording_seek.reset();
         self.recording = None;
         self.duration = 0.0;
-        self.mpv.command("stop", &[]).ok();
+        send(&self.mpv, &["stop"]);
     }
 
     pub fn seek(&self, secs: f64) {
         if let Some(recording) = &self.recording {
-            let current = self
-                .mpv
-                .get_property("time-pos")
-                .unwrap_or(self.current_time);
+            let current = self.state.lock().time_pos;
             self.recording_seek
                 .submit(recording.path().clone(), Seek::Relative(secs), current);
             return;
         }
         let s = secs.to_string();
-        self.mpv.command("seek", &[&s, "relative+exact"]).ok();
+        send(&self.mpv, &["seek", &s, "relative+exact"]);
     }
 
     pub fn seek_absolute(&self, secs: f64) {
+        // 完了前に、つまみが元の位置へ一瞬戻らないようにする
+        self.state.lock().time_pos = secs.max(0.0);
         if let Some(recording) = &self.recording {
             self.recording_seek.submit(
                 recording.path().clone(),
@@ -199,7 +203,7 @@ impl MpvManager {
             return;
         }
         let s = secs.to_string();
-        self.mpv.command("seek", &[&s, "absolute+exact"]).ok();
+        send(&self.mpv, &["seek", &s, "absolute+exact"]);
     }
 
     pub fn seek_keyframes(&self, secs: f64) {
@@ -212,9 +216,7 @@ impl MpvManager {
             return;
         }
         let s = secs.to_string();
-        self.mpv
-            .command("seek", &[&s, "absolute+keyframes+exact"])
-            .ok();
+        send(&self.mpv, &["seek", &s, "absolute+keyframes+exact"]);
     }
 
     pub fn seek_start(&mut self) {
@@ -228,58 +230,51 @@ impl MpvManager {
     }
 
     pub fn toggle_pause(&self) {
-        let at_eof = self
-            .mpv
-            .get_property::<bool>("eof-reached")
-            .unwrap_or(false);
-        if at_eof {
-            self.mpv.command("seek", &["0", "absolute"]).ok();
-            self.mpv.set_property("pause", false).ok();
+        if self.state.lock().eof_reached {
+            send(&self.mpv, &["seek", "0", "absolute"]);
+            send(&self.mpv, &["set", "pause", "no"]);
         } else {
-            let paused = self.mpv.get_property::<bool>("pause").unwrap_or(false);
-            self.mpv.set_property("pause", !paused).ok();
+            send(&self.mpv, &["cycle", "pause"]);
         }
     }
 
     pub fn set_pause(&self, paused: bool) {
-        self.mpv.set_property("pause", paused).ok();
+        send(&self.mpv, &["set", "pause", Self::yes_no(paused)]);
     }
 
     pub fn get_volume(&self) -> u32 {
-        let raw = self.mpv.get_property::<f64>("volume").unwrap_or(40.0);
-        Self::mpv_to_ui_vol(raw)
+        Self::mpv_to_ui_vol(self.state.lock().volume)
     }
 
     pub fn set_volume(&self, vol: u32) {
-        self.mpv
-            .set_property("volume", Self::ui_to_mpv_vol(vol))
-            .ok();
+        let volume = Self::ui_to_mpv_vol(vol);
+        self.state.lock().volume = volume;
+        send(&self.mpv, &["set", "volume", &volume.to_string()]);
     }
 
     pub fn toggle_mute(&mut self) {
-        let muted = self.mpv.get_property::<bool>("mute").unwrap_or(false);
-        let new_muted = !muted;
-        self.mpv.set_property("mute", new_muted).ok();
-        self.is_muted = new_muted;
+        let muted = !self.state.lock().muted;
+        self.set_mute(muted);
+        self.is_muted = muted;
     }
 
     pub fn frame_step(&self) {
-        let paused = self.mpv.get_property::<bool>("pause").unwrap_or(true);
-        if paused {
-            self.mpv.command("frame-step", &[]).ok();
+        if self.state.lock().paused {
+            send(&self.mpv, &["frame-step"]);
         }
     }
 
     pub fn frame_back_step(&self) {
-        let was_playing = !self.mpv.get_property::<bool>("pause").unwrap_or(true);
-        self.mpv.command("frame-back-step", &[]).ok();
+        let was_playing = !self.state.lock().paused;
+        send(&self.mpv, &["frame-back-step"]);
         if was_playing {
-            self.mpv.set_property("pause", false).ok();
+            send(&self.mpv, &["set", "pause", "no"]);
         }
     }
 
     pub fn set_mute(&self, muted: bool) {
-        self.mpv.set_property("mute", muted).ok();
+        self.state.lock().muted = muted;
+        send(&self.mpv, &["set", "mute", Self::yes_no(muted)]);
     }
 
     // ── Get state ──────────────────────────────────────────────────────────────
@@ -291,20 +286,18 @@ impl MpvManager {
         {
             self.recording = Some(RecordingDuration::watch(recording.path().clone()));
         }
-        self.is_loaded = !self.mpv.get_property::<bool>("idle-active").unwrap_or(true);
-        self.current_time = self.mpv.get_property::<f64>("time-pos").unwrap_or(0.0);
-        self.duration = self.mpv.get_property::<f64>("duration").unwrap_or(0.0);
+        let state = *self.state.lock();
+        self.is_loaded = !state.idle;
+        self.current_time = state.time_pos;
+        self.duration = state.duration;
         if self.is_loaded {
             if let Some(recording) = &mut self.recording {
                 self.duration = self.duration.max(recording.latest());
             }
         }
-        self.is_playing = !self.mpv.get_property::<bool>("pause").unwrap_or(false);
-        self.is_muted = self.mpv.get_property::<bool>("mute").unwrap_or(false);
-        self.volume = {
-            let raw = self.mpv.get_property::<f64>("volume").unwrap_or(40.0);
-            Self::mpv_to_ui_vol(raw)
-        };
+        self.is_playing = !state.paused;
+        self.is_muted = state.muted;
+        self.volume = Self::mpv_to_ui_vol(state.volume);
     }
 
     /// Get current video size
@@ -329,6 +322,10 @@ impl MpvManager {
     }
 
     // ── Private ──────────────────────────────────────────────────────────
+
+    fn yes_no(value: bool) -> &'static str {
+        if value { "yes" } else { "no" }
+    }
 
     fn ui_to_mpv_vol(ui_vol: u32) -> f64 {
         ((ui_vol as f64 / 100.0).sqrt() * 100.0).min(100.0)
@@ -355,14 +352,10 @@ impl MpvManager {
 
     /// Resize the render context to match the video's reported dimensions.
     fn sync_video_size(&mut self) {
-        let w = self
-            .mpv
-            .get_property::<i64>("width")
-            .unwrap_or(INIT_W as i64);
-        let h = self
-            .mpv
-            .get_property::<i64>("height")
-            .unwrap_or(INIT_H as i64);
+        let (w, h) = {
+            let state = self.state.lock();
+            (state.width, state.height)
+        };
 
         // Guard against degenerate sizes (e.g. during seek or before first frame).
         if w > 0 && h > 0 {
