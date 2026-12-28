@@ -213,10 +213,7 @@ impl ConfigWindow {
 
         let height = ui.spacing().interact_size.y;
         if capturing.as_deref() == Some(action) {
-            ui.add_sized(
-                [KEY_COL_WIDTH, height],
-                egui::Label::new("キー入力待ち"),
-            );
+            ui.add_sized([KEY_COL_WIDTH, height], egui::Label::new("キー入力待ち"));
             if ui.button("中止").clicked() {
                 *capturing = None;
             }

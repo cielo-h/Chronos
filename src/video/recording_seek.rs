@@ -84,7 +84,9 @@ impl RecordingSeek {
                     // Opening or closing a file invalidates work even if it is
                     // already being prepared. The lock covers only dispatch.
                     // Send without waiting: the UI thread takes this lock too.
-                    let args: Vec<_> = std::iter::once(command).chain(args.iter().copied()).collect();
+                    let args: Vec<_> = std::iter::once(command)
+                        .chain(args.iter().copied())
+                        .collect();
                     let state = shared.lock().unwrap();
                     state.serial == job.serial && send(&mpv, &args)
                 };

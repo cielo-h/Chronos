@@ -21,8 +21,48 @@ pub(super) struct Snapshot {
     pub volume: f64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioTrack {
+    /// mpvの`aid`に指定する番号
+    pub id: i64,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub selected: bool,
+}
+
+fn parse_audio_tracks(json: &str) -> Vec<AudioTrack> {
+    #[derive(serde::Deserialize)]
+    struct Track {
+        id: i64,
+        #[serde(rename = "type")]
+        kind: String,
+        title: Option<String>,
+        lang: Option<String>,
+        #[serde(default)]
+        selected: bool,
+    }
+
+    serde_json::from_str::<Vec<Track>>(json)
+        .unwrap_or_else(|e| {
+            log::warn!("failed to parse track-list: {e}");
+            Vec::new()
+        })
+        .into_iter()
+        .filter(|track| track.kind == "audio")
+        .map(|track| AudioTrack {
+            id: track.id,
+            title: track.title,
+            lang: track.lang,
+            selected: track.selected,
+        })
+        .collect()
+}
+
 #[derive(Clone)]
-pub(super) struct PlayerState(Arc<Mutex<Snapshot>>);
+pub(super) struct PlayerState {
+    snapshot: Arc<Mutex<Snapshot>>,
+    audio_tracks: Arc<Mutex<Vec<AudioTrack>>>,
+}
 
 impl PlayerState {
     pub(super) fn watch(mpv: &Mpv, volume: f64) -> libmpv2::Result<Self> {
@@ -37,6 +77,7 @@ impl PlayerState {
             ("eof-reached", Format::Flag),
             ("mute", Format::Flag),
             ("volume", Format::Double),
+            ("track-list", Format::String),
         ]
         .into_iter()
         .enumerate()
@@ -44,7 +85,7 @@ impl PlayerState {
             client.observe_property(name, format, id as u64)?;
         }
 
-        let state = Self(Arc::new(Mutex::new(Snapshot {
+        let snapshot = Arc::new(Mutex::new(Snapshot {
             width: 0,
             height: 0,
             time_pos: 0.0,
@@ -54,7 +95,11 @@ impl PlayerState {
             eof_reached: false,
             muted: false,
             volume,
-        })));
+        }));
+        let state = Self {
+            snapshot,
+            audio_tracks: Arc::default(),
+        };
         let shared = state.clone();
         std::thread::Builder::new()
             .name("mpv-state".into())
@@ -63,7 +108,15 @@ impl PlayerState {
                     match client.wait_event(-1.0) {
                         Some(Ok(Event::Shutdown)) => break,
                         Some(Ok(Event::PropertyChange { name, change, .. })) => {
-                            shared.lock().apply(name, change);
+                            if let ("track-list", PropertyData::Str(json)) = (name, &change) {
+                                let tracks = parse_audio_tracks(json);
+                                *shared
+                                    .audio_tracks
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner) = tracks;
+                            } else {
+                                shared.lock().apply(name, change);
+                            }
                         }
                         Some(Err(e)) => log::debug!("mpv event error: {e}"),
                         _ => (),
@@ -75,7 +128,14 @@ impl PlayerState {
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, Snapshot> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.snapshot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn audio_tracks(&self) -> Vec<AudioTrack> {
+        self.audio_tracks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -119,4 +179,19 @@ pub(super) fn send(mpv: &Mpv, args: &[&str]) -> bool {
         .collect();
     // SAFETY: mpv copies the NULL-terminated argument list before returning.
     unsafe { libmpv2_sys::mpv_command_async(mpv.ctx.as_ptr(), 0, pointers.as_mut_ptr()) >= 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_only_audio_tracks() {
+        let json = r#"[{"id":1,"type":"video"},{"id":1,"type":"audio","lang":"jpn"},
+            {"id":2,"type":"audio","title":"Mic","selected":true}]"#;
+        let tracks = parse_audio_tracks(json);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].lang.as_deref(), Some("jpn"));
+        assert!(tracks[1].selected);
+    }
 }

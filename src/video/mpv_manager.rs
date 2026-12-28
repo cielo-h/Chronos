@@ -1,4 +1,4 @@
-use super::player_state::{PlayerState, send};
+use super::player_state::{AudioTrack, PlayerState, send};
 use super::recording_duration::RecordingDuration;
 use super::recording_seek::{RecordingSeek, Seek};
 use crate::config::AppConfig;
@@ -110,8 +110,8 @@ impl MpvManager {
 
         let volume = Self::ui_to_mpv_vol(config.volume);
         mpv.set_property("volume", volume).ok();
-        let state = PlayerState::watch(&mpv, volume)
-            .map_err(|e| ManagerError::MpvInit(e.to_string()))?;
+        let state =
+            PlayerState::watch(&mpv, volume).map_err(|e| ManagerError::MpvInit(e.to_string()))?;
 
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let recording_seek = RecordingSeek::new(Arc::clone(&mpv));
@@ -162,6 +162,8 @@ impl MpvManager {
 
         self.recording = None;
         self.duration = 0.0;
+        // 前のファイルで選んだ音声トラックは引き継がない
+        send(&self.mpv, &["set", "aid", "auto"]);
         let local_mkv = std::path::Path::new(path)
             .extension()
             .and_then(|ext| ext.to_str())
@@ -270,6 +272,14 @@ impl MpvManager {
         if was_playing {
             send(&self.mpv, &["set", "pause", "no"]);
         }
+    }
+
+    pub fn audio_tracks(&self) -> Vec<AudioTrack> {
+        self.state.audio_tracks()
+    }
+
+    pub fn select_audio_track(&self, id: i64) {
+        send(&self.mpv, &["set", "aid", &id.to_string()]);
     }
 
     pub fn set_mute(&self, muted: bool) {

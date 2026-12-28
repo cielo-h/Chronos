@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::ui::config_window::{key_label, ConfigWindow};
+use crate::ui::config_window::{ConfigWindow, key_label};
 use crate::ui::log_window::LogWindow;
 use crate::ui::seekbar::SeekbarWidget;
 use crate::ui::toast::*;
@@ -7,11 +7,11 @@ use crate::video::mpv_manager::MpvManager;
 use crate::video::mpv_texture_renderer::MpvTextureRenderer;
 use crate::video::thumbnail::ThumbnailManager;
 use arboard::Clipboard;
+use eframe::glow;
 use eframe::{Frame, egui};
 use egui::Ui;
 use egui_glow::CallbackFn;
 use egui_phosphor::regular;
-use eframe::glow;
 use glow::Context;
 use rfd::FileDialog;
 use std::collections::BTreeMap;
@@ -34,6 +34,8 @@ pub struct App {
     cursors: BTreeMap<u32, egui::TextureHandle>,
     pre_maximize_inner_size: egui::Vec2,
     panel_h: f32,
+    /// このフレームの描画前に、メニューが開いていたか
+    popup_was_open: bool,
 }
 
 impl App {
@@ -92,7 +94,10 @@ impl App {
             gl: Arc::clone(gl),
             gl_renderer,
             ipc_rx,
-            pre_maximize_inner_size: egui::Vec2::new(config.window_width as f32, config.window_height as f32),
+            pre_maximize_inner_size: egui::Vec2::new(
+                config.window_width as f32,
+                config.window_height as f32,
+            ),
             config,
             log_window: LogWindow::new(),
             config_window: ConfigWindow::default(),
@@ -104,6 +109,7 @@ impl App {
             pre_maximize_rect: None,
             cursors,
             panel_h: 0.0,
+            popup_was_open: false,
         };
 
         if let Some(initial_file) = initial_file {
@@ -116,6 +122,7 @@ impl App {
     // ── Private ──────────────────────────────────────────────────────────
 
     fn set_initial_visual(cc: &eframe::CreationContext<'_>) {
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
         let mut visuals = egui::Visuals::dark();
         visuals.override_text_color = Some(egui::Color32::from_gray(230));
         visuals.panel_fill = PANEL_FILL;
@@ -336,8 +343,9 @@ impl App {
             if let Some(rect) = self.pre_maximize_rect {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::OuterPosition(rect.min));
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(self.pre_maximize_inner_size));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                    self.pre_maximize_inner_size,
+                ));
             }
         }
 
@@ -385,10 +393,18 @@ impl App {
             }
 
             if i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift {
-                if i.key_pressed(hk.zoom_quarter) { zoom_req = Some(0.25); }
-                if i.key_pressed(hk.zoom_half) { zoom_req = Some(0.5); }
-                if i.key_pressed(hk.zoom_original) { zoom_req = Some(1.0); }
-                if i.key_pressed(hk.zoom_double) { zoom_req = Some(2.0); }
+                if i.key_pressed(hk.zoom_quarter) {
+                    zoom_req = Some(0.25);
+                }
+                if i.key_pressed(hk.zoom_half) {
+                    zoom_req = Some(0.5);
+                }
+                if i.key_pressed(hk.zoom_original) {
+                    zoom_req = Some(1.0);
+                }
+                if i.key_pressed(hk.zoom_double) {
+                    zoom_req = Some(2.0);
+                }
             }
         });
 
@@ -408,7 +424,12 @@ impl App {
 
         let (inner, outer, monitor, maximized) = ctx.input(|i| {
             let vp = i.viewport();
-            (vp.inner_rect, vp.outer_rect, vp.monitor_size, vp.maximized.unwrap_or(false))
+            (
+                vp.inner_rect,
+                vp.outer_rect,
+                vp.monitor_size,
+                vp.maximized.unwrap_or(false),
+            )
         });
 
         let ppp = ctx.pixels_per_point();
@@ -491,14 +512,23 @@ impl App {
             ui.add_space((ui.available_height() / 2.0 - 56.0).max(0.0));
             ui.label("動画ファイルをここにドロップしても開けます");
             ui.add_space(12.0);
-            let primary = egui::Button::new(
-                egui::RichText::new("動画を開く")
-                    .size(BTN_SIZE)
-                    .color(egui::Color32::WHITE),
-            )
-            .fill(egui::Color32::from_rgb(40, 100, 200))
-            .min_size(egui::vec2(160.0, 36.0));
-            if ui.add(primary).clicked() {
+            let clicked = ui
+                .scope(|ui| {
+                    let widgets = &mut ui.visuals_mut().widgets;
+                    widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(40, 100, 200);
+                    widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(60, 125, 230);
+                    widgets.active.weak_bg_fill = egui::Color32::from_rgb(30, 80, 165);
+
+                    let primary = egui::Button::new(
+                        egui::RichText::new("動画を開く")
+                            .size(BTN_SIZE)
+                            .color(egui::Color32::WHITE),
+                    )
+                    .min_size(egui::vec2(160.0, 36.0));
+                    ui.add(primary).clicked()
+                })
+                .inner;
+            if clicked {
                 self.open_file();
             }
             ui.add_space(12.0);
@@ -507,10 +537,16 @@ impl App {
                 egui::vec2(128.0, ICON_BTN.y),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    if ui.add(egui::Button::new("設定").min_size(egui::vec2(60.0, 28.0))).clicked() {
+                    if ui
+                        .add(egui::Button::new("設定").min_size(egui::vec2(60.0, 28.0)))
+                        .clicked()
+                    {
                         self.config_window.open = true;
                     }
-                    if ui.add(egui::Button::new("ログ").min_size(egui::vec2(60.0, 28.0))).clicked() {
+                    if ui
+                        .add(egui::Button::new("ログ").min_size(egui::vec2(60.0, 28.0)))
+                        .clicked()
+                    {
                         self.log_window.toggle();
                     }
                 },
@@ -538,12 +574,15 @@ impl App {
 
                 let rect = egui::Rect::from_center_size(available_rect.center(), display_size);
 
-                let response = ui.interact(rect, ui.scope_id(), egui::Sense::click());
-                if response.clicked() {
+                // 映像の縦横比にかかわらず、黒帯を含む領域全体で操作を受ける
+                let response = ui.interact(available_rect, ui.scope_id(), egui::Sense::click());
+                // メニューを閉じるためのクリックでは、再生状態を変えない
+                if response.clicked() && !self.popup_was_open {
                     self.mpv.toggle_pause();
                 }
 
                 self.handle_volume_scroll(ui, &response);
+                response.context_menu(|ui| self.ui_video_context_menu(ui));
 
                 if tex_id != 0 {
                     let renderer = Arc::clone(&self.gl_renderer);
@@ -557,6 +596,32 @@ impl App {
                     });
                 }
             });
+    }
+
+    fn ui_video_context_menu(&mut self, ui: &mut Ui) {
+        let tracks = self.mpv.audio_tracks();
+        if tracks.is_empty() {
+            ui.add_enabled(false, egui::Button::new("音声トラック"));
+            return;
+        }
+
+        ui.menu_button("音声トラック", |ui| {
+            // 行のどこを押しても選べるように、項目を横幅いっぱいにする
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                for track in tracks {
+                    let name = track
+                        .title
+                        .as_deref()
+                        .or(track.lang.as_deref())
+                        .unwrap_or("名称なし");
+                    let label = format!("{}: {name}", track.id);
+                    if ui.selectable_label(track.selected, label).clicked() {
+                        self.mpv.select_audio_track(track.id);
+                        ui.close();
+                    }
+                }
+            });
+        });
     }
 
     fn ui_seekbar(&mut self, ui: &mut Ui) {
@@ -623,7 +688,11 @@ impl App {
 
         // 狭い幅では時刻表示と重なるため、スライダーを畳む（ホイール操作は残る）
         if ui.ctx().content_rect().width() >= 760.0 {
-            let mut volume = if self.mpv.is_muted { 0 } else { self.mpv.volume };
+            let mut volume = if self.mpv.is_muted {
+                0
+            } else {
+                self.mpv.volume
+            };
             let slider = ui
                 .add(egui::Slider::new(&mut volume, 0..=100).show_value(false))
                 .on_hover_text(format!("音量 {volume}%"));
@@ -649,10 +718,16 @@ impl App {
     }
 
     fn ui_diff_control(&mut self, ui: &mut Ui) {
-        let set = egui::Button::new(format!("{} 始点を設定", regular::MAP_PIN_SIMPLE))
-            .min_size(egui::vec2(0.0, ICON_BTN.y));
-        if ui.add(set).clicked() {
+        let pin = icon_button(
+            ui,
+            regular::MAP_PIN_SIMPLE,
+            "左クリックで現在位置を始点に設定、右クリックで始点を0秒に戻す",
+        );
+        if pin.clicked() {
             self.mpv.marker_time = self.mpv.current_time;
+        }
+        if pin.secondary_clicked() {
+            self.mpv.marker_time = 0.0;
         }
 
         let diff = (self.mpv.current_time - self.mpv.marker_time).abs();
@@ -673,7 +748,9 @@ impl App {
         for step in [270, 180, 120, 90, 60, 30, 15, 10] {
             let response = ui
                 .add(egui::Button::new(step.to_string()).min_size(size))
-                .on_hover_text(format!("左クリックで{step}秒戻る、右クリックで{step}秒進む"));
+                .on_hover_text(format!(
+                    "左クリックで{step}秒戻る、右クリックで{step}秒進む"
+                ));
             if response.clicked() {
                 self.mpv.seek(-f64::from(step));
             }
@@ -820,6 +897,8 @@ impl eframe::App for App {
 
         self.update(ui);
 
+        // 各パネルがメニューを閉じる前に調べる
+        self.popup_was_open = egui::Popup::is_any_open(ui.ctx());
         self.ui_control_panel(ui);
 
         self.ui_video_area(ui);
