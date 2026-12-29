@@ -1,4 +1,4 @@
-#define MyAppVersion "0.3.1"
+#define MyAppVersion "0.4.0"
 
 [Setup]
 AppName=Chronos
