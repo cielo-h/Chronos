@@ -76,3 +76,17 @@ lib/
 ```sh
 cargo build --release
 ```
+
+## ライセンス
+
+Chronosのソースコードは[MIT License](LICENSE)で公開しています。
+
+配布版には、次のサードパーティ製ソフトウェアが含まれます。
+
+- [mpv (libmpv)](https://mpv.io/): LGPL
+- [FFmpeg](https://ffmpeg.org/): LGPL
+- [Noto Sans JP](https://fonts.google.com/noto/specimen/Noto+Sans+JP): SIL Open Font License 1.1
+- [Phosphor Icons](https://phosphoricons.com/): MIT
+- Rustのクレート: [一覧](licenses/THIRD-PARTY-RUST.html)
+
+ライセンス文とソースの入手先は[`licenses/`](licenses/)にあります。
