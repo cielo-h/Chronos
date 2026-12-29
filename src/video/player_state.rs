@@ -17,6 +17,8 @@ pub(super) struct Snapshot {
     pub paused: bool,
     pub eof_reached: bool,
     pub muted: bool,
+    /// ファイルの読み込みが完了した回数
+    pub loads: u64,
     /// mpv側の値（0〜100）
     pub volume: f64,
 }
@@ -94,6 +96,7 @@ impl PlayerState {
             paused: false,
             eof_reached: false,
             muted: false,
+            loads: 0,
             volume,
         }));
         let state = Self {
@@ -107,6 +110,7 @@ impl PlayerState {
                 loop {
                     match client.wait_event(-1.0) {
                         Some(Ok(Event::Shutdown)) => break,
+                        Some(Ok(Event::FileLoaded)) => shared.lock().loads += 1,
                         Some(Ok(Event::PropertyChange { name, change, .. })) => {
                             if let ("track-list", PropertyData::Str(json)) = (name, &change) {
                                 let tracks = parse_audio_tracks(json);

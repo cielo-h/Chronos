@@ -274,6 +274,10 @@ impl MpvManager {
         }
     }
 
+    pub fn load_count(&self) -> u64 {
+        self.state.lock().loads
+    }
+
     pub fn audio_tracks(&self) -> Vec<AudioTrack> {
         self.state.audio_tracks()
     }

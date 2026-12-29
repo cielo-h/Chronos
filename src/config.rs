@@ -25,6 +25,8 @@ pub struct HotkeyConfig {
     pub seek_marker: egui::Key,
     #[serde(default = "hotkey_mute")]
     pub mute: egui::Key,
+    #[serde(default = "hotkey_bookmark")]
+    pub bookmark: egui::Key,
     #[serde(default = "hotkey_zoom_quarter")]
     pub zoom_quarter: egui::Key,
     #[serde(default = "hotkey_zoom_half")]
@@ -47,6 +49,7 @@ impl Default for HotkeyConfig {
             frame_back_step: hotkey_frame_back_step(),
             seek_marker: hotkey_seek_marker(),
             mute: hotkey_mute(),
+            bookmark: hotkey_bookmark(),
             zoom_quarter: hotkey_zoom_quarter(),
             zoom_half: hotkey_zoom_half(),
             zoom_original: hotkey_zoom_original(),
@@ -82,6 +85,9 @@ fn hotkey_seek_marker() -> egui::Key {
 fn hotkey_mute() -> egui::Key {
     egui::Key::M
 }
+fn hotkey_bookmark() -> egui::Key {
+    egui::Key::B
+}
 fn hotkey_zoom_quarter() -> egui::Key {
     egui::Key::Num1
 }
@@ -111,6 +117,10 @@ pub struct AppConfig {
     pub volume: u32,
     #[serde(default)]
     pub hotkeys: HotkeyConfig,
+    #[serde(default = "sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default)]
+    pub bookmarks_show_all: bool,
 }
 
 impl Default for AppConfig {
@@ -123,6 +133,8 @@ impl Default for AppConfig {
             is_maximized: false,
             volume: volume(),
             hotkeys: HotkeyConfig::default(),
+            sidebar_width: sidebar_width(),
+            bookmarks_show_all: false,
         }
     }
 }
@@ -141,6 +153,10 @@ fn window_height() -> i32 {
 }
 fn volume() -> u32 {
     40
+}
+
+fn sidebar_width() -> f32 {
+    260.0
 }
 
 fn config_path() -> Result<PathBuf> {

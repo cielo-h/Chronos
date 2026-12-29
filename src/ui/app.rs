@@ -1,4 +1,6 @@
+use crate::bookmarks::Bookmarks;
 use crate::config::AppConfig;
+use crate::ui::bookmark_panel::{Action, BookmarkPanel};
 use crate::ui::config_window::{ConfigWindow, key_label};
 use crate::ui::log_window::LogWindow;
 use crate::ui::seekbar::SeekbarWidget;
@@ -17,7 +19,19 @@ use rfd::FileDialog;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+/// 読み込みが終わってから移動する位置
+struct PendingSeek {
+    time: f64,
+    loads_before: u64,
+}
+
 pub struct App {
+    bookmarks: Bookmarks,
+    bookmark_panel: BookmarkPanel,
+    current_path: Option<String>,
+    /// ブックマークで別の録画へ移る前のファイルと位置
+    return_to: Option<(String, f64)>,
+    pending_seek: Option<PendingSeek>,
     mpv: MpvManager,
     gl: Arc<Context>,
     gl_renderer: Arc<Mutex<MpvTextureRenderer>>,
@@ -91,6 +105,11 @@ impl App {
         );
 
         let mut app = Self {
+            bookmarks: Bookmarks::load(),
+            bookmark_panel: BookmarkPanel::new(config.sidebar_width, config.bookmarks_show_all),
+            current_path: None,
+            return_to: None,
+            pending_seek: None,
             mpv: MpvManager::new(&**get_proc, &config).expect(""),
             gl: Arc::clone(gl),
             gl_renderer,
@@ -168,12 +187,101 @@ impl App {
     }
 
     fn open(&mut self, path: String) {
+        // 相対パスで開いても、ブックマークは同じファイルとして扱う
+        let path = std::path::absolute(&path).map_or(path, |p| p.display().to_string());
+        self.current_path = Some(path.clone());
+        self.return_to = None;
+        self.pending_seek = None;
+
         self.thumbnail_manager = Some(ThumbnailManager::new(path.clone()));
 
         self.drag_pos = None;
         self.last_seek_time = 0.0;
 
         self.mpv.load_file(&path);
+    }
+
+    fn close_video(&mut self) {
+        self.mpv.close_file();
+        self.current_path = None;
+        self.return_to = None;
+        self.pending_seek = None;
+    }
+
+    fn current_file(&self) -> Option<&str> {
+        self.current_path.as_deref().filter(|_| self.mpv.is_loaded)
+    }
+
+    fn add_bookmark(&mut self) {
+        let Some(path) = self.current_file().map(str::to_owned) else {
+            return;
+        };
+        match self.bookmarks.add(&path, self.mpv.current_time) {
+            Ok(name) => self.show_toast(format!("「{name}」を追加しました"), ToastKind::Success),
+            Err(e) => self.bookmark_error(e),
+        }
+    }
+
+    fn bookmark_error(&mut self, error: anyhow::Error) {
+        log::error!("bookmarks: {error:#}");
+        self.show_toast("ブックマークを保存できませんでした", ToastKind::Error);
+    }
+
+    /// 別のファイルなら開き直し、読み込み完了後に移動する
+    fn go_to(&mut self, path: String, time: f64) {
+        if self.current_file() == Some(path.as_str()) {
+            self.mpv.seek_absolute(time);
+            return;
+        }
+        let loads_before = self.mpv.load_count();
+        self.open(path);
+        self.pending_seek = Some(PendingSeek { time, loads_before });
+    }
+
+    fn apply_pending_seek(&mut self) {
+        if let Some(pending) = &self.pending_seek
+            && self.mpv.load_count() > pending.loads_before
+            && self.mpv.duration > 0.0
+        {
+            self.mpv.seek_absolute(pending.time);
+            self.pending_seek = None;
+        }
+    }
+
+    fn ui_bookmark_panel(&mut self, ui: &mut Ui) {
+        let current = self.current_file().map(str::to_owned);
+        let (action, result) = self.bookmark_panel.show(
+            ui,
+            &mut self.bookmarks,
+            current.as_deref(),
+            self.return_to.is_some(),
+        );
+        if let Err(e) = result {
+            self.bookmark_error(e);
+        }
+        match action {
+            Some(Action::Add) => self.add_bookmark(),
+            Some(Action::Jump { path, time }) => {
+                // 何度移っても、最初に見ていた録画へ戻れるようにする
+                let origin = self.return_to.take().or_else(|| {
+                    current
+                        .filter(|c| *c != path)
+                        .map(|c| (c, self.mpv.current_time))
+                });
+                self.go_to(path, time);
+                self.return_to = origin;
+            }
+            Some(Action::Back) => {
+                if let Some((path, time)) = self.return_to.take() {
+                    if std::path::Path::new(&path).is_file() {
+                        self.go_to(path, time);
+                    } else {
+                        self.show_toast("ファイルが見つかりません", ToastKind::Error);
+                    }
+                }
+            }
+            None => (),
+        }
     }
 
     fn capture_frame(&self) -> Option<(Vec<u8>, u32, u32)> {
@@ -365,7 +473,9 @@ impl App {
 
         let hk = self.config.hotkeys.clone();
         let mut zoom_req: Option<f32> = None;
+        let mut add_bookmark = false;
         ui.input(|i| {
+            add_bookmark = i.key_pressed(hk.bookmark) && !i.modifiers.any();
             if i.key_pressed(hk.play_pause) {
                 self.mpv.toggle_pause();
             }
@@ -410,6 +520,10 @@ impl App {
             }
         });
 
+        if add_bookmark {
+            self.add_bookmark();
+        }
+
         if let Some(s) = zoom_req {
             self.apply_zoom_key(ui.ctx(), s);
         }
@@ -442,7 +556,12 @@ impl App {
             _ => egui::Vec2::ZERO,
         };
 
-        let mut w = (v.x * scale / ppp).max(crate::window::MIN_W);
+        let sidebar = if self.bookmark_panel.open {
+            self.bookmark_panel.width
+        } else {
+            0.0
+        };
+        let mut w = (v.x * scale / ppp + sidebar).max(crate::window::MIN_W);
         let mut h = (v.y * scale / ppp + ui_h).max(crate::window::MIN_H);
         if let Some(m) = monitor {
             w = w.min(m.x - frame.x);
@@ -490,7 +609,7 @@ impl App {
             .min_size(ICON_BTN);
         let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             if ui.button("動画を閉じる").clicked() {
-                self.mpv.close_file();
+                self.close_video();
                 ui.close();
             }
             if ui.button("設定").clicked() {
@@ -536,7 +655,7 @@ impl App {
             ui.add_space(12.0);
             // 中央寄せのため、2つのボタンの幅ぶんを確保する
             ui.allocate_ui_with_layout(
-                egui::vec2(128.0, ICON_BTN.y),
+                egui::vec2(260.0, ICON_BTN.y),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     if ui
@@ -550,6 +669,12 @@ impl App {
                         .clicked()
                     {
                         self.log_window.toggle();
+                    }
+                    if ui
+                        .add(egui::Button::new("ブックマーク").min_size(egui::vec2(120.0, 28.0)))
+                        .clicked()
+                    {
+                        self.bookmark_panel.open = !self.bookmark_panel.open;
                     }
                 },
             );
@@ -601,6 +726,27 @@ impl App {
     }
 
     fn ui_video_context_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("ブックマーク", |ui| {
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                if ui.button("現在の位置を追加").clicked() {
+                    self.add_bookmark();
+                    ui.close();
+                }
+                if ui.button("一覧を開く").clicked() {
+                    self.bookmark_panel.open = true;
+                    ui.close();
+                }
+            });
+        });
+        self.ui_audio_track_menu(ui);
+        ui.separator();
+        if ui.button("動画を閉じる").clicked() {
+            self.close_video();
+            ui.close();
+        }
+    }
+
+    fn ui_audio_track_menu(&mut self, ui: &mut Ui) {
         let tracks = self.mpv.audio_tracks();
         if tracks.is_empty() {
             ui.add_enabled(false, egui::Button::new("音声トラック"));
@@ -629,6 +775,14 @@ impl App {
     fn ui_seekbar(&mut self, ui: &mut Ui) {
         let mut seek_request = None;
         let mut marker_request = None;
+        let current = self.current_file().map(str::to_owned);
+        let marks: Vec<f64> = self
+            .bookmarks
+            .all()
+            .iter()
+            .filter(|b| Some(b.path.as_str()) == current.as_deref())
+            .map(|b| b.time)
+            .collect();
         ui.add(SeekbarWidget::new(
             &self.mpv,
             &mut seek_request,
@@ -636,6 +790,7 @@ impl App {
             &mut self.thumbnail_manager,
             &mut self.drag_pos,
             &mut self.last_seek_time,
+            &marks,
         ));
 
         if let Some(time) = seek_request {
@@ -679,7 +834,6 @@ impl App {
         if icon_button(ui, regular::FOLDER_OPEN, "動画を開く").clicked() {
             self.open_file();
         }
-        ui.add_space(12.0);
         if icon_button(ui, regular::CLIPBOARD, "現在のフレームをコピー").clicked() {
             self.copy_frame_to_clipboard();
         }
@@ -740,6 +894,16 @@ impl App {
         };
         ui.label(egui::RichText::new(text).size(BTN_SIZE))
             .on_hover_text(format!("{diff:.1}秒"));
+
+        // 上の段は狭い幅で余白がないため、この段に置く
+        ui.add_space(8.0);
+        let tip = format!(
+            "ブックマーク一覧（追加は{}キー）",
+            key_label(self.config.hotkeys.bookmark)
+        );
+        if icon_button(ui, regular::BOOKMARKS_SIMPLE, tip).clicked() {
+            self.bookmark_panel.open = !self.bookmark_panel.open;
+        }
     }
 
     /// 右寄せで並べるので、大きい秒数から追加する
@@ -909,8 +1073,13 @@ impl eframe::App for App {
         self.update(ui);
 
         // 各パネルがメニューを閉じる前に調べる
-        self.popup_was_open = egui::Popup::is_any_open(ui.ctx());
+        self.popup_was_open =
+            egui::Popup::is_any_open(ui.ctx()) || self.bookmark_panel.is_editing();
+        self.apply_pending_seek();
         self.ui_control_panel(ui);
+
+        // 操作パネルの後に置き、映像の領域だけを狭める
+        self.ui_bookmark_panel(ui);
 
         self.ui_video_area(ui);
 
@@ -933,6 +1102,8 @@ impl eframe::App for App {
         }
 
         self.config.volume = self.mpv.get_volume();
+        self.config.sidebar_width = self.bookmark_panel.width;
+        self.config.bookmarks_show_all = self.bookmark_panel.show_all;
         if let Err(e) = self.config.save() {
             log::error!("Couldn't save config file: {:?}", e);
         }

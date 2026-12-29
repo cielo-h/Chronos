@@ -11,6 +11,7 @@ pub struct SeekbarWidget<'a> {
     thumbnail_manager: &'a mut Option<ThumbnailManager>,
     drag_pos: &'a mut Option<f64>,
     last_seek_time: &'a mut f64,
+    bookmarks: &'a [f64],
 }
 
 impl<'a> SeekbarWidget<'a> {
@@ -21,6 +22,7 @@ impl<'a> SeekbarWidget<'a> {
         thumbnail_manager: &'a mut Option<ThumbnailManager>,
         drag_pos: &'a mut Option<f64>,
         last_seek_time: &'a mut f64,
+        bookmarks: &'a [f64],
     ) -> Self {
         Self {
             mpv: player,
@@ -29,6 +31,7 @@ impl<'a> SeekbarWidget<'a> {
             thumbnail_manager,
             drag_pos,
             last_seek_time,
+            bookmarks,
         }
     }
 
@@ -119,6 +122,15 @@ impl<'a> Widget for SeekbarWidget<'a> {
                 ],
                 Stroke::new(2.0_f32, Color32::from_rgb(240, 160, 50)),
             );
+
+            for time in self.bookmarks {
+                let x = rect.left() + (time / duration).clamp(0.0, 1.0) as f32 * rect.width();
+                painter.circle_filled(
+                    Pos2::new(x, rect.top() + 3.0),
+                    3.0,
+                    Color32::from_rgb(110, 210, 140),
+                );
+            }
 
             painter.circle_filled(Pos2::new(current_x, bar_y), 6.0, Color32::WHITE);
 
