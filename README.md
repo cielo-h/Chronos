@@ -4,7 +4,11 @@
 
 # Chronos
 
-録画の確認と時間の計測に向いた、Windows向けの動画プレイヤーです。録画中のMKVも開いてシークできます。
+録画の確認と時間の計測に向いた、Windows向けの動画プレイヤーです。
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="Chronosで動画を再生している画面" width="800">
+</p>
 
 ## ダウンロード
 
