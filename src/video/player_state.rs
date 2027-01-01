@@ -182,7 +182,12 @@ pub(super) fn send(mpv: &Mpv, args: &[&str]) -> bool {
         .chain([std::ptr::null()])
         .collect();
     // SAFETY: mpv copies the NULL-terminated argument list before returning.
-    unsafe { libmpv2_sys::mpv_command_async(mpv.ctx.as_ptr(), 0, pointers.as_mut_ptr()) >= 0 }
+    let code =
+        unsafe { libmpv2_sys::mpv_command_async(mpv.ctx.as_ptr(), 0, pointers.as_mut_ptr()) };
+    if code < 0 {
+        log::warn!("failed to send mpv command (code {code})");
+    }
+    code >= 0
 }
 
 #[cfg(test)]

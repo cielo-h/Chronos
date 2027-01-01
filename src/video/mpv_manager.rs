@@ -320,6 +320,7 @@ impl MpvManager {
     }
 
     pub fn update_frame(&mut self) {
+        self.drain_events();
         self.sync_video_size();
         self.sync_state();
         self.render_ctx.render_frame();
@@ -347,6 +348,14 @@ impl MpvManager {
 
     fn mpv_to_ui_vol(mpv_vol: f64) -> u32 {
         ((mpv_vol / 100.0).powi(2) * 100.0).round() as u32
+    }
+    
+    fn drain_events(&self) {
+        while let Some(event) = self.mpv.wait_event(0.0) {
+            if let Err(e) = event {
+                log::warn!("mpv event error: {e}");
+            }
+        }
     }
 
     /// Process commands
