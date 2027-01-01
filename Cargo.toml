@@ -1,6 +1,6 @@
 [package]
 name = "Chronos"
-version = "0.4.0"
+version = "0.4.1"
 authors = ["C"]
 edition = "2024"
 license = "MIT"
@@ -22,7 +22,7 @@ ffmpeg-next = "9.1.0"
 anyhow = "1.0.105"
 chrono = "0.4.46"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = "1.0.158"
 rfd = "0.18.0"
 gl = "0.14.0"
 glow = "0.18.0"
